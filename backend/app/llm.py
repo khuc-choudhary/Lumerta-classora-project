@@ -187,7 +187,8 @@ def configured() -> bool:
     return (p == "anthropic" and bool(settings.anthropic_api_key)) or (p == "openai" and bool(settings.openai_api_key))
 
 
-GEMINI_BACKUPS = ["gemini-3.5-flash", "gemini-2.5-flash"]
+# Current Gemini models (Dec 2026). 2.5 models are closed to new API keys.
+GEMINI_BACKUPS = ["gemini-3.8-flash", "gemini-3.1-flash-lite", "gemini-3.6-flash"]
 
 
 def _models() -> list[str]:
@@ -217,7 +218,7 @@ def _explain(errors: list) -> str:
     codes = {getattr(e, "code", None) for e in errors}
     if codes and codes <= {404}:
         return ("None of the AI models in your .env exist for this API key (Google returned 404 'model not found'). "
-                "Set LLM_MODEL=gemini-2.5-flash in backend/.env and make sure OPENAI_API_KEY is a Gemini key from aistudio.google.com (starts with 'AIza').")
+                "Set LLM_MODEL=gemini-3.5-flash-lite in backend/.env and make sure OPENAI_API_KEY is a Gemini key from aistudio.google.com (starts with 'AIza').")
     if codes & {401, 403} or any("API key" in str(e) for e in errors):
         return "Your AI API key was rejected. Create a new Gemini key at aistudio.google.com/apikey and put it in backend/.env as OPENAI_API_KEY."
     if codes & {429}:

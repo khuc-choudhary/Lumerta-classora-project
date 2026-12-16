@@ -124,7 +124,7 @@ class LoginIn(BaseModel):
     password: str
 
 
-@app.get("/api/health")
+@app.api_route("/api/health", methods=["GET", "HEAD"])  # HEAD: uptime monitors (UptimeRobot) ping with HEAD
 def health():
     return {"ok": True, "llm": settings.llm_provider if llm.configured() else "offline-demo",
             "google": bool(settings.google_client_id), "tts": tts.provider()}
