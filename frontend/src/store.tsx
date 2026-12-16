@@ -1,12 +1,13 @@
 import { createContext, useCallback, useContext, useEffect, useMemo, useState, type ReactNode } from "react";
-import { api, getToken, setToken } from "./api";
+import { api, ApiError, getToken, setToken, withWake } from "./api";
 import { setServerTts } from "./speech";
 import { applyTheme } from "./theme";
 import type { Prefs, User } from "./types";
 
 interface Ctx {
   user: User | null; loading: boolean; prefs: Prefs;
-  login: (token: string, user: User) => void; logout: () => void; startGuest: () => Promise<void>;
+  login: (token: string, user: User) => void; logout: () => void; startGuest: () => Promise<boolean>;
+  waking: boolean;
   savePrefs: (p: Partial<Prefs>) => Promise<void>;
   setUser: (u: User) => void;
   toast: (msg: string, kind?: "ok" | "err") => void;
@@ -24,6 +25,7 @@ const FALLBACK = {
 export function AppProvider({ children }: { children: ReactNode }) {
   const [user, setUserState] = useState<User | null>(null);
   const [loading, setLoading] = useState(!!getToken());
+  const [waking, setWaking] = useState(false);
   const [toasts, setToasts] = useState<{ id: number; msg: string; kind: string }[]>([]);
 
   const toast = useCallback((msg: string, kind: "ok" | "err" = "ok") => {
@@ -37,7 +39,10 @@ export function AppProvider({ children }: { children: ReactNode }) {
 
   useEffect(() => {
     if (!getToken()) return;
-    api<User>("/me").then(setUser).catch(() => logout()).finally(() => setLoading(false));
+    // Only a real 401 means the session is gone; a sleeping server is just waited for.
+    withWake(() => api<User>("/me"), setWaking).then(setUser)
+      .catch((e) => { if (e instanceof ApiError && e.status === 401) logout(); else toast(e.message, "err"); })
+      .finally(() => setLoading(false));
     const h = () => setUserState(null);
     window.addEventListener("lumetra:logout", h);
     return () => window.removeEventListener("lumetra:logout", h);
@@ -54,15 +59,15 @@ export function AppProvider({ children }: { children: ReactNode }) {
 
   const startGuest = useCallback(async () => {
     try {
-      const d = await api<{ token: string; user: User }>("/auth/guest", { method: "POST", body: {} });
-      setToken(d.token); setUser(d.user);
-    } catch (e: any) { toast(e.message, "err"); }
+      const d = await withWake(() => api<{ token: string; user: User }>("/auth/guest", { method: "POST", body: {} }), setWaking);
+      setToken(d.token); setUser(d.user); return true;
+    } catch (e: any) { toast(e.message, "err"); return false; }
   }, [setUser, toast]);
 
   const value = useMemo<Ctx>(() => ({
-    user, loading, prefs: user?.prefs ?? FALLBACK, setUser, toast, logout, savePrefs, startGuest,
+    user, loading, waking, prefs: user?.prefs ?? FALLBACK, setUser, toast, logout, savePrefs, startGuest,
     login: (token, u) => { setToken(token); setUser(u); },
-  }), [user, loading, setUser, toast, logout, savePrefs, startGuest]);
+  }), [user, loading, waking, setUser, toast, logout, savePrefs, startGuest]);
 
   return (
     <C.Provider value={value}>

@@ -16,6 +16,9 @@ class Settings(BaseSettings):
     anthropic_api_key: str = ""
     openai_api_key: str = ""
     openai_base_url: str = "https://api.openai.com/v1"
+    # Backup models, comma-separated, tried in order when the main model is busy (HTTP 429/503), missing (404) or times out.
+    # Left empty with a Gemini endpoint, sensible Gemini backups are used automatically.
+    llm_fallback_models: str = ""
 
     google_client_id: str = ""
     smtp_host: str = ""

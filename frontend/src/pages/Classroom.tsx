@@ -212,7 +212,8 @@ export default function Classroom() {
       let part = 0, parts = 1, finished = true;
       board.current?.newPage();
       do {
-        const r = await api<{ script: Script; title: string; part: number; parts: number }>("/teach/lesson", { method: "POST", body: { document_id: docId, topic_id: t, mode, part, covered: covered.current } });
+        const r = await api<{ script: Script; title: string; part: number; parts: number; notice?: string }>("/teach/lesson", { method: "POST", body: { document_id: docId, topic_id: t, mode, part, covered: covered.current } });
+        if (r.notice) toast(r.notice, "err");
         parts = r.parts;
         if (run.current.lesson !== myLesson) { finished = false; break; }  // student interrupted while the next part was loading
         finished = await play(r.script, 0, part >= parts - 1);
@@ -223,7 +224,7 @@ export default function Classroom() {
       if (finished) lessonOn.current = false;
       if (finished) api("/teach/progress", { method: "POST", body: { document_id: docId, topic_id: t, beat: 0, completed: true } })
         .then(() => api<DocDetail>(`/documents/${docId}`).then(setDoc)).catch(() => {});
-    } catch (e: any) { toast(e.message, "err"); setStatus("idle"); setCaption(""); }
+    } catch (e: any) { toast(e.message, "err"); setStatus("idle"); setCaption(`⚠️ ${e.message}`); }
   }, [docId, topicId, mode, play, interrupt, toast]);
 
   /** Language / level / personality changed: save it, and if a lesson is going on, re-teach the current topic in the new

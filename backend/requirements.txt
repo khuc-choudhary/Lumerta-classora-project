@@ -16,3 +16,4 @@ cmudict>=1.0
 pyphen>=0.16
 wordfreq>=3.1
 fpdf2>=2.7        # tests only (builds real PDFs)
+psycopg[binary]>=3.2   # PostgreSQL driver (Neon free database)

@@ -1,4 +1,4 @@
-import { useEffect, useRef } from "react";
+import { useEffect, useRef, useState } from "react";
 import { Navigate, Outlet, Route, Routes } from "react-router-dom";
 import History from "./pages/History";
 import Pronunciation from "./pages/Pronunciation";
@@ -19,10 +19,12 @@ import { useApp } from "./store";
 
 /** No login wall: visitors without a session silently get a guest account, so everything works immediately. */
 function Protected() {
-  const { user, loading, startGuest } = useApp();
+  const { user, loading, waking, startGuest } = useApp();
   const started = useRef(false);
-  useEffect(() => { if (!loading && !user && !started.current) { started.current = true; startGuest().finally(() => { started.current = false; }); } }, [loading, user, startGuest]);
-  return user ? <Outlet /> : <LoadingScreen />;
+  const [failed, setFailed] = useState(false);
+  const go = () => { started.current = true; setFailed(false); startGuest().then((ok) => setFailed(!ok)).finally(() => { started.current = false; }); };
+  useEffect(() => { if (!loading && !user && !started.current && !failed) go(); }, [loading, user, failed]); // eslint-disable-line react-hooks/exhaustive-deps
+  return user ? <Outlet /> : <LoadingScreen waking={waking} onRetry={failed ? go : undefined} />;
 }
 function NeedsOnboarding() {
   const { user } = useApp();
@@ -30,8 +32,8 @@ function NeedsOnboarding() {
 }
 
 export default function App() {
-  const { loading } = useApp();
-  if (loading) return <LoadingScreen />;
+  const { loading, waking } = useApp();
+  if (loading) return <LoadingScreen waking={waking} />;
   return (
     <Routes>
       <Route path="/" element={<Landing />} />

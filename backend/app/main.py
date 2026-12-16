@@ -41,6 +41,12 @@ _migrate()
 
 limiter = Limiter(key_func=get_remote_address)
 app = FastAPI(title="LUMETRA CLASSORA API", version="0.1.0")
+
+
+@app.on_event("startup")
+def _check_ai_on_start():
+    import threading   # in the background, so the server starts instantly
+    threading.Thread(target=llm.startup_check, daemon=True).start()
 app.state.limiter = limiter
 app.add_exception_handler(RateLimitExceeded, _rate_limit_exceeded_handler)
 app.add_middleware(CORSMiddleware, allow_origins=settings.cors_origins.split(","), allow_credentials=True,
@@ -504,7 +510,19 @@ def lesson(request: Request, body: LessonIn, u: User = Depends(current_user), db
                      + (f"; for example: {' | '.join(meta[:8])}" if meta else "") + "). Do not read headings, titles or numbering aloud as text - introduce each topic naturally in your own words.")
         lines.append("EVERY example beat (kind 'example' or 'practical') must set \"illustrates\" to the key concept it explains and be directly about that concept - no generic or unrelated examples.")
         extra = "\n".join(lines) + f"\nDOCUMENT EXCERPTS:\n{part_text}"
-    script = run_llm(prefs, f"Teach me: {title}", None, extra, body.mode)
+    try:
+        script = run_llm(prefs, f"Teach me: {title}", None, extra, body.mode)
+    except HTTPException as e:
+        # AI is down / key or model wrong: don't stop the class - teach from the student's own material offline instead.
+        log.warning("Lesson fell back to offline mode: %s", e.detail)
+        if is_q:
+            fb = offline.teach_question(prefs, title, concepts, topic.get("marks"))
+        elif part_text:
+            fb = offline.teach_text(prefs, title, part_text, cl["formulas"], cl["definitions"], idx, len(parts), concepts)
+        else:
+            fb = offline.script(prefs, title)
+        return {"script": hinglish.add_speech(fb, prefs["language"]), "title": title, "part": idx, "parts": len(parts),
+                "notice": f"AI teacher unavailable, so this is a simple offline walk-through. Reason: {e.detail}"}
 
     # QUALITY GATE: no copying of the book, no document boilerplate spoken, every example tied to a key concept.
     qi = teaching.quality_issues(script, "" if is_q else part_text, meta, cterms, title)
@@ -943,3 +961,23 @@ def dashboard(u: User = Depends(current_user), db: Session = Depends(get_db)):
     }
 
 
+
+
+# ---------- serve the built frontend (production / Docker) ----------
+# When frontend/dist exists (e.g. in the Docker image), the API also serves the React app,
+# so the whole site runs from one URL. In local dev this does nothing (Vite serves the UI).
+import os as _os
+from fastapi.responses import FileResponse as _FileResponse
+
+FRONTEND_DIST = _os.environ.get("FRONTEND_DIST", _os.path.join(_os.path.dirname(__file__), "..", "..", "frontend", "dist"))
+if _os.path.isdir(FRONTEND_DIST):
+    _dist = _os.path.realpath(FRONTEND_DIST)
+
+    @app.get("/{full_path:path}", include_in_schema=False)
+    def _spa(full_path: str):
+        if full_path.startswith("api/"):
+            raise HTTPException(404, "Not found")
+        f = _os.path.realpath(_os.path.join(_dist, full_path))
+        if full_path and f.startswith(_dist + _os.sep) and _os.path.isfile(f):
+            return _FileResponse(f)
+        return _FileResponse(_os.path.join(_dist, "index.html"))

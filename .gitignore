@@ -16,3 +16,7 @@ dist/
 backend/lumetra.db
 backend/uploads/
 backend/tts_cache/
+
+# personal files / backups (backup has a .env copy)
+Claude outputs/
+*.db

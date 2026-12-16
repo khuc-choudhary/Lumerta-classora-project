@@ -175,6 +175,9 @@ def parse_json(text: str) -> dict:
 
 
 # ---------- providers ----------
+import logging
+log = logging.getLogger("lumetra.llm")
+
 class LLMError(Exception):
     pass
 
@@ -184,32 +187,98 @@ def configured() -> bool:
     return (p == "anthropic" and bool(settings.anthropic_api_key)) or (p == "openai" and bool(settings.openai_api_key))
 
 
+GEMINI_BACKUPS = ["gemini-3.5-flash", "gemini-2.5-flash"]
+
+
+def _models() -> list[str]:
+    """Main model first, then the backups (no duplicates)."""
+    main_model = settings.llm_model or ("claude-sonnet-5-5" if settings.llm_provider == "anthropic" else "gpt-4o-mini")
+    extra = [m.strip() for m in settings.llm_fallback_models.split(",") if m.strip()]
+    if not extra and settings.llm_provider == "openai" and "generativelanguage.googleapis.com" in settings.openai_base_url:
+        extra = GEMINI_BACKUPS
+    out: list[str] = []
+    for m in [main_model, *extra]:
+        if m not in out and m not in _DEAD:          # models Google said don't exist are skipped, no time wasted on them
+            out.append(m)
+    if _GOOD in out:                                 # the model that answered last time goes first
+        out.remove(_GOOD); out.insert(0, _GOOD)
+    return out or [main_model]
+
+
+# ---- stability helpers ----
+_DEAD: set[str] = set()       # models that returned 404 (not available for this key) - skipped until restart
+_GOOD: str = ""               # last model that answered successfully
+_DOWN_UNTIL: float = 0.0      # when every model failed, fail fast until this time instead of waiting minutes again
+_DOWN_MSG: str = ""
+TIMEOUT = 45                  # seconds per request (was 90)
+
+
+def _explain(errors: list) -> str:
+    codes = {getattr(e, "code", None) for e in errors}
+    if codes and codes <= {404}:
+        return ("None of the AI models in your .env exist for this API key (Google returned 404 'model not found'). "
+                "Set LLM_MODEL=gemini-2.5-flash in backend/.env and make sure OPENAI_API_KEY is a Gemini key from aistudio.google.com (starts with 'AIza').")
+    if codes & {401, 403} or any("API key" in str(e) for e in errors):
+        return "Your AI API key was rejected. Create a new Gemini key at aistudio.google.com/apikey and put it in backend/.env as OPENAI_API_KEY."
+    if codes & {429}:
+        return "Free-tier limit of the AI reached (HTTP 429). Wait a minute and press Teach again."
+    return "The AI teacher's servers are busy right now. Please wait a minute and press Teach again."
+
+
 def _call(system: str, messages: list[dict], max_tokens: int = 2500) -> str:
-    """Calls the provider; when it is temporarily busy (HTTP 429/503) waits and retries twice before giving up."""
+    """Calls the provider. Busy (429/503) -> short retry; missing model (404) or timeout -> next backup model.
+    Remembers dead models and the working one, and fails fast for a minute after everything failed,
+    so a broken AI never leaves the student stuck on 'Preparing...' for minutes."""
     import time
-    for wait in (3, 8, None):
-        try:
-            return _call_once(system, messages, max_tokens)
-        except LLMError as e:
-            if wait is None or not getattr(e, "busy", False):
-                raise
-            time.sleep(wait)
+    global _GOOD, _DOWN_UNTIL, _DOWN_MSG
+    if time.time() < _DOWN_UNTIL:
+        err = LLMError(_DOWN_MSG); err.busy = True; raise err
+    errors: list[LLMError] = []
+    models = _models()
+    for i, model in enumerate(models):
+        for wait in (2, None):
+            try:
+                out = _call_once(system, messages, max_tokens, model)
+                if model != _GOOD:
+                    log.info("LLM: using model %s", model)
+                _GOOD = model
+                return out
+            except LLMError as e:
+                errors.append(e)
+                if getattr(e, "code", None) == 404:
+                    _DEAD.add(model); log.warning("LLM: model %s not found for this key - skipping it from now on", model)
+                    break
+                if getattr(e, "switch", False):
+                    break
+                if not getattr(e, "busy", False):    # bad key / bad request: no point trying other models
+                    _DOWN_MSG = _explain(errors); _DOWN_UNTIL = time.time() + 60
+                    log.error("LLM: %s", e)
+                    raise LLMError(_DOWN_MSG)
+                if wait is None:
+                    break
+                time.sleep(wait)
+        if i + 1 < len(models):
+            log.warning("LLM: model %s unavailable (%s), trying %s", model, errors[-1], models[i + 1])
+    _DOWN_MSG = _explain(errors); _DOWN_UNTIL = time.time() + 60
+    log.error("LLM: all models failed: %s", "; ".join(str(e)[:150] for e in errors))
+    err = LLMError(_DOWN_MSG); err.busy = True
+    raise err
 
 
-def _call_once(system: str, messages: list[dict], max_tokens: int = 2500) -> str:
+def _call_once(system: str, messages: list[dict], max_tokens: int = 2500, model: str | None = None) -> str:
     p = settings.llm_provider
     try:
         if p == "anthropic":
-            r = httpx.post("https://api.anthropic.com/v1/messages", timeout=90,
+            r = httpx.post("https://api.anthropic.com/v1/messages", timeout=TIMEOUT,
                            headers={"x-api-key": settings.anthropic_api_key, "anthropic-version": "2023-06-01"},
-                           json={"model": settings.llm_model or "claude-sonnet-5-5", "max_tokens": max_tokens,
+                           json={"model": model or settings.llm_model or "claude-sonnet-5-5", "max_tokens": max_tokens,
                                  "system": system, "messages": messages})
             r.raise_for_status()
             return r.json()["content"][0]["text"]
         if p == "openai":
-            r = httpx.post(f"{settings.openai_base_url.rstrip('/')}/chat/completions", timeout=90,
+            r = httpx.post(f"{settings.openai_base_url.rstrip('/')}/chat/completions", timeout=TIMEOUT,
                            headers={"Authorization": f"Bearer {settings.openai_api_key}"},
-                           json={"model": settings.llm_model or "gpt-4o-mini", "max_tokens": max_tokens,
+                           json={"model": model or settings.llm_model or "gpt-4o-mini", "max_tokens": max_tokens,
                                  "messages": [{"role": "system", "content": system}, *messages]})
             r.raise_for_status()
             return r.json()["choices"][0]["message"]["content"]
@@ -221,7 +290,13 @@ def _call_once(system: str, messages: list[dict], max_tokens: int = 2500) -> str
         except ValueError:
             detail = None
         err = LLMError(f"The AI provider refused the request (HTTP {e.response.status_code}): {(detail or e.response.text or '')[:300]}")
-        err.busy = e.response.status_code in (429, 503)
+        err.busy = e.response.status_code in (429, 500, 503)
+        err.code = e.response.status_code
+        err.switch = e.response.status_code == 404
+        raise err
+    except httpx.TimeoutException:
+        err = LLMError("The AI provider took too long to answer.")
+        err.switch = True
         raise err
     except httpx.HTTPError as e:
         raise LLMError(f"The AI provider could not be reached ({e.__class__.__name__}). Check your API key and network.")
@@ -249,3 +324,14 @@ def generate_json(system: str, user: str, max_tokens: int = 3000):
     out = _call(system, [{"role": "user", "content": user}], max_tokens)
     return parse_json(out) if "{" in out else json.loads(out)
 
+
+
+def startup_check() -> None:
+    """Runs once when the backend starts: prints in the backend window whether the AI works and which model answers."""
+    if not configured():
+        log.warning("LLM: no API key set - running in OFFLINE demo mode."); return
+    try:
+        _call("Reply with OK.", [{"role": "user", "content": "ping"}], 5)
+        log.info("LLM CHECK OK - model %s is working.", _GOOD)
+    except LLMError as e:
+        log.error("LLM CHECK FAILED - %s", e)

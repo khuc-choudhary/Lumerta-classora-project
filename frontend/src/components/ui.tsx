@@ -19,13 +19,20 @@ export function Spinner({ label }: { label?: string }) {
   return <div className="flex items-center justify-center gap-3 p-8 text-muted" role="status"><span className="h-5 w-5 rounded-full border-2 border-t-transparent animate-spin" style={{ borderColor: "var(--accent)", borderTopColor: "transparent" }} />{label}</div>;
 }
 
-export function LoadingScreen() {
+export function LoadingScreen({ waking = false, onRetry }: { waking?: boolean; onRetry?: () => void } = {}) {
   return (
     <div className="min-h-screen grid place-items-center">
       <motion.div initial={{ opacity: 0, scale: .9 }} animate={{ opacity: 1, scale: 1 }} className="text-center">
         <div className="float inline-block"><Logo size={64} text={false} /></div>
         <div className="mt-4"><b className="tracking-[.3em]">LUMETRA</b> <span className="grad-text tracking-[.3em] font-bold">CLASSORA</span></div>
         <p className="text-muted text-sm mt-2">Preparing your classroom…</p>
+        {waking && !onRetry && <p className="text-muted text-xs mt-3 max-w-xs mx-auto">Waking up the server — the first visit can take up to a minute. Please keep this page open.</p>}
+        {onRetry && (
+          <div className="mt-4">
+            <p className="text-muted text-xs mb-3">Couldn't reach the server.</p>
+            <button onClick={onRetry} className="px-4 py-2 rounded-xl text-sm font-semibold text-white" style={{ background: "var(--accent, #7c5cff)" }}>Try again</button>
+          </div>
+        )}
       </motion.div>
     </div>
   );

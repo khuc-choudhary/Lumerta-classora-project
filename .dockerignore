@@ -1,0 +1,13 @@
+# Never send secrets or local data into the image
+.env
+**/.env
+backend/.env
+backend/lumetra.db
+backend/uploads/
+backend/tts_cache/
+backend/.venv/
+backend/.pytest_cache/
+**/__pycache__/
+frontend/node_modules/
+frontend/dist/
+.git/
